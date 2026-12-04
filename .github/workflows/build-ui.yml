@@ -50,7 +50,14 @@ jobs:
     name: Publish Docker Image
     runs-on: ubuntu-latest
     needs: lint
-    if: github.event_name != 'pull_request'
+    # Pushes are already limited to main and version tags by the triggers above. A manual
+    # run can be started on any branch, so it publishes only from main (or from one of this
+    # workflow's own version tags, which the next step checks is on main) -- otherwise a
+    # dispatch from a feature branch would bump the version and push it as latest.
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' &&
+       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/ui-v')))
     permissions:
       contents: write  # Required to push tags and create releases
       packages: write

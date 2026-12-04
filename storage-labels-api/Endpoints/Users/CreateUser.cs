@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using StorageLabelsApi.Datalayer;
 using StorageLabelsApi.DataLayer.Models;
 using StorageLabelsApi.Models.DTO.User;
@@ -32,7 +33,15 @@ internal partial class UserEndpoints
         );
 
         var result = dbContext.Users.Add(user);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: StorageLabelsDbContext.UserPrimaryKey })
+        {
+            return TypedResults.Problem($"User with the Id {userId} already exists.", statusCode: 409);
+        }
 
         return TypedResults.Ok(new UserResponse(result.Entity));
     }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams, useNavigate } from 'react-router';
 import {
+    Alert,
     Avatar,
     Box,
     Button,
@@ -28,6 +29,7 @@ import {
     Paper,
     Select,
     Stack,
+    TextField,
     Typography,
     useTheme,
 } from '@mui/material';
@@ -39,6 +41,8 @@ import DriveFileMoveIcon from '@mui/icons-material/DriveFileMove';
 import LabelIcon from '@mui/icons-material/Label';
 import WarehouseIcon from '@mui/icons-material/Warehouse';
 import ImageIcon from '@mui/icons-material/Image';
+import QrCodeScannerIcon from '@mui/icons-material/QrCodeScanner';
+import { Scanner } from '@yudiel/react-qr-scanner';
 import { useApi } from '../../../api';
 import { useAlertMessage } from '../../providers/alert-provider';
 import { useLocation } from '../../providers/location-provider';
@@ -66,6 +70,13 @@ export const BoxComponent: React.FC = () => {
     const [forceDelete, setForceDelete] = useState(false);
     const [availableLocations, setAvailableLocations] = useState<StorageLocation[]>([]);
     const [selectedLocationId, setSelectedLocationId] = useState<number | null>(null);
+    // Set once a move is refused because the destination already has a box with this box's code:
+    // the dialog then asks for a new label's code and moves and relabels in one request.
+    const [needsRelabel, setNeedsRelabel] = useState(false);
+    const [newCode, setNewCode] = useState('');
+    const [newCodeError, setNewCodeError] = useState<string | null>(null);
+    const [showRelabelScanner, setShowRelabelScanner] = useState(false);
+    const [moving, setMoving] = useState(false);
     const theme = useTheme();
 
     useEffect(() => {
@@ -157,27 +168,70 @@ export const BoxComponent: React.FC = () => {
             .catch((error) => alert.addMessage(error));
     };
 
+    const resetRelabel = () => {
+        setNeedsRelabel(false);
+        setNewCode('');
+        setNewCodeError(null);
+        setShowRelabelScanner(false);
+    };
+
     const handleCloseMoveBoxDialog = () => {
         setOpenMoveBoxDialog(false);
         setSelectedLocationId(null);
+        resetRelabel();
     };
 
-    const handleConfirmMoveBox = () => {
-        if (box && selectedLocationId) {
-            Api.Box.moveBox(box.boxId, selectedLocationId)
-                .then(() => {
-                    // Navigate to the box in its new location
-                    navigate(`/locations/${selectedLocationId}/box/${box.boxId}`);
-                    handleCloseMoveBoxDialog();
-                })
-                .catch((error) => {
-                    if (error.response?.status === 400) {
-                        alert.addMessage("You don't have permission to move boxes to the selected location. You need edit access.");
-                    } else {
-                        alert.addMessage(error.message);
-                    }
-                });
+    const handleDestinationChange = (locationId: number) => {
+        setSelectedLocationId(locationId);
+        // The clash was specific to the old destination; the new one may not need a relabel.
+        resetRelabel();
+    };
+
+    const handleRelabelQrScan = (data: unknown) => {
+        if (data && Array.isArray(data) && data.length > 0) {
+            const result = data[0];
+            if (result && typeof result === 'object' && 'rawValue' in result) {
+                setNewCode(String(result.rawValue));
+                setNewCodeError(null);
+                setShowRelabelScanner(false);
+            }
         }
+    };
+
+    const destinationName = availableLocations.find(l => l.locationId === selectedLocationId)?.name ?? 'the destination';
+    const trimmedNewCode = newCode.trim();
+
+    const handleConfirmMoveBox = () => {
+        if (!box || !selectedLocationId || moving) {
+            return;
+        }
+        if (needsRelabel && (trimmedNewCode.length === 0 || trimmedNewCode === box.code)) {
+            setNewCodeError('Enter the code from the new label.');
+            return;
+        }
+
+        setMoving(true);
+        Api.Box.moveBox(box.boxId, selectedLocationId, needsRelabel ? trimmedNewCode : undefined)
+            .then(() => {
+                // Navigate to the box in its new location
+                navigate(`/locations/${selectedLocationId}/box/${box.boxId}`);
+                handleCloseMoveBoxDialog();
+            })
+            .catch((error) => {
+                const status = error.response?.status;
+                if (status === 409) {
+                    if (needsRelabel) {
+                        setNewCodeError(`${destinationName} already has a box with the code ${trimmedNewCode}. Use a different label.`);
+                    } else {
+                        setNeedsRelabel(true);
+                    }
+                } else if (status === 400) {
+                    alert.addMessage("You don't have permission to move boxes to the selected location. You need edit access.");
+                } else {
+                    alert.addMessage(error.message);
+                }
+            })
+            .finally(() => setMoving(false));
     };
 
     const handleQrCodeScan = (code: string) => {
@@ -580,8 +634,9 @@ export const BoxComponent: React.FC = () => {
                             <FormLabel>Destination Location</FormLabel>
                             <Select
                                 value={selectedLocationId || ''}
-                                onChange={(e) => setSelectedLocationId(Number(e.target.value))}
+                                onChange={(e) => handleDestinationChange(Number(e.target.value))}
                                 variant="standard"
+                                disabled={moving}
                             >
                                 {availableLocations.map((loc) => (
                                     <MenuItem key={loc.locationId} value={loc.locationId}>
@@ -591,11 +646,67 @@ export const BoxComponent: React.FC = () => {
                             </Select>
                         </FormControl>
                     )}
+                    {needsRelabel && (
+                        <Stack spacing={2} sx={{ mt: 2 }}>
+                            <Alert severity="warning">
+                                {destinationName} already has a box with the code <strong>{box?.code}</strong>.
+                                Put a new label on &ldquo;{box?.name}&rdquo; and enter or scan its code.
+                                The box&apos;s current label will no longer match once it moves.
+                            </Alert>
+                            <TextField
+                                variant="standard"
+                                label="New label code"
+                                value={newCode}
+                                onChange={(e) => {
+                                    setNewCode(e.target.value);
+                                    setNewCodeError(null);
+                                }}
+                                error={newCodeError !== null}
+                                helperText={newCodeError ?? ''}
+                                disabled={moving}
+                                required
+                                autoFocus
+                                slotProps={{
+                                    input: {
+                                        endAdornment: (
+                                            <IconButton
+                                                onClick={() => setShowRelabelScanner(!showRelabelScanner)}
+                                                edge="end"
+                                                disabled={moving}
+                                                aria-label="scan QR code"
+                                                title="Scan QR code"
+                                            >
+                                                <QrCodeScannerIcon />
+                                            </IconButton>
+                                        ),
+                                    },
+                                }}
+                            />
+                            {showRelabelScanner && (
+                                <Box>
+                                    <Scanner
+                                        onScan={handleRelabelQrScan}
+                                        onError={(err) => console.error('QR Scanner error:', err)}
+                                        constraints={{ facingMode: 'environment' }}
+                                        styles={{ container: { width: '100%' } }}
+                                    />
+                                    <Button
+                                        onClick={() => setShowRelabelScanner(false)}
+                                        color="secondary"
+                                        fullWidth
+                                        sx={{ mt: 1 }}
+                                    >
+                                        Cancel Scan
+                                    </Button>
+                                </Box>
+                            )}
+                        </Stack>
+                    )}
                 </DialogContent>
                 <DialogActions>
                     {availableLocations.length > 0 && (
-                        <Button onClick={handleConfirmMoveBox} color="primary" autoFocus>
-                            Move
+                        <Button onClick={handleConfirmMoveBox} color="primary" disabled={moving} autoFocus={!needsRelabel}>
+                            {needsRelabel ? 'Move & Relabel' : 'Move'}
                         </Button>
                     )}
                     <Button onClick={handleCloseMoveBoxDialog} color="secondary">

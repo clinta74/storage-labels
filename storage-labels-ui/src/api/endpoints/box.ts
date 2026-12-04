@@ -15,8 +15,9 @@ export const getBoxEndpoints = (client: AxiosInstance) => ({
     updateBox: (boxId: string, box: Box) =>
         client.put<Box>(`box/${boxId}`, box),
 
-    moveBox: (boxId: string, destinationLocationId: number) =>
-        client.put<Box>(`box/${boxId}/move`, { destinationLocationId }),
+    /** Moves a box; pass newCode to relabel it in the same step when its code is taken at the destination. */
+    moveBox: (boxId: string, destinationLocationId: number, newCode?: string) =>
+        client.put<Box>(`box/${boxId}/move`, { destinationLocationId, newCode }),
 
     deleteBox: (boxId: string, force?: boolean) =>
         client.delete<never>(`box/${boxId}${force ? '?force=true' : ''}`),

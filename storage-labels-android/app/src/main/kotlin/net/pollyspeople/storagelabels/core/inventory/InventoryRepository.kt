@@ -70,8 +70,8 @@ class BoxRepository @Inject constructor(private val api: BoxApi) {
     suspend fun update(boxId: String, request: BoxRequest): ApiResult<Box> =
         apiCall { api.updateBox(boxId, request) }
 
-    suspend fun move(boxId: String, destinationLocationId: Long): ApiResult<Box> =
-        apiCall { api.moveBox(boxId, MoveBoxRequest(destinationLocationId)) }
+    suspend fun move(boxId: String, destinationLocationId: Long, newCode: String? = null): ApiResult<Box> =
+        apiCall { api.moveBox(boxId, MoveBoxRequest(destinationLocationId, newCode)) }
 
     suspend fun delete(boxId: String, force: Boolean): ApiResult<Unit> =
         apiCall { api.deleteBox(boxId, if (force) true else null) }.map { }

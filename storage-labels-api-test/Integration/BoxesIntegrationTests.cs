@@ -1,6 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Shouldly;
+using StorageLabelsApi.Datalayer;
 using StorageLabelsApi.Models.DTO.Box;
 using StorageLabelsApi.Models.DTO.Item;
 using StorageLabelsApi.Models.DTO.Location;
@@ -277,5 +281,156 @@ public class BoxesIntegrationTests(IntegrationDatabaseFixture fixture)
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         var fetched = await response.Content.ReadFromJsonAsync<BoxResponse>();
         fetched!.ItemCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task UpdateBox_ToCodeAlreadyInLocation_Returns409()
+    {
+        var (userId, locationId) = await SeedTestUserWithLocationAsync();
+        var client = CreateAuthenticatedClient(userId);
+
+        (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("TAKEN-001", "Existing", locationId, null, null, null))).EnsureSuccessStatusCode();
+        var other = await (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("FREE-001", "Other", locationId, null, null, null))).Content.ReadFromJsonAsync<BoxResponse>();
+
+        var response = await client.PutAsJsonAsync($"/api/box/{other!.BoxId}",
+            new BoxRequest("TAKEN-001", "Other", locationId, null, null, null));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+    }
+
+    [Fact]
+    public async Task UpdateBox_KeepingOwnCode_Returns200()
+    {
+        var (userId, locationId) = await SeedTestUserWithLocationAsync();
+        var client = CreateAuthenticatedClient(userId);
+
+        var created = await (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("SAME-001", "Before", locationId, null, null, null))).Content.ReadFromJsonAsync<BoxResponse>();
+
+        var response = await client.PutAsJsonAsync($"/api/box/{created!.BoxId}",
+            new BoxRequest("SAME-001", "After", locationId, null, null, null));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task MoveBox_ToLocationWithSameCode_Returns409()
+    {
+        var (userId, locationId) = await SeedTestUserWithLocationAsync();
+        var client = CreateAuthenticatedClient(userId);
+
+        var destLocation = await (await client.PostAsJsonAsync("/api/location/",
+            new LocationRequest("Destination Location"))).Content.ReadFromJsonAsync<LocationResponse>();
+
+        var box = await (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("CLASH-001", "Mover", locationId, null, null, null))).Content.ReadFromJsonAsync<BoxResponse>();
+        (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("CLASH-001", "Resident", destLocation!.LocationId, null, null, null))).EnsureSuccessStatusCode();
+
+        var response = await client.PutAsJsonAsync($"/api/box/{box!.BoxId}/move",
+            new MoveBoxRequest(destLocation.LocationId));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+    }
+
+    private async Task<(HttpClient Client, BoxResponse Box, long DestinationId)> SeedCodeClashAsync()
+    {
+        var (userId, locationId) = await SeedTestUserWithLocationAsync();
+        var client = CreateAuthenticatedClient(userId);
+
+        var dest = await (await client.PostAsJsonAsync("/api/location/",
+            new LocationRequest("Destination Location"))).Content.ReadFromJsonAsync<LocationResponse>();
+        var box = await (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("CLASH-001", "Mover", locationId, null, null, null))).Content.ReadFromJsonAsync<BoxResponse>();
+        (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("CLASH-001", "Resident", dest!.LocationId, null, null, null))).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("CLASH-002", "Other Resident", dest.LocationId, null, null, null))).EnsureSuccessStatusCode();
+
+        return (client, box!, dest.LocationId);
+    }
+
+    [Fact]
+    public async Task MoveBox_WithNewCode_MovesAndRelabels()
+    {
+        var (client, box, destId) = await SeedCodeClashAsync();
+
+        var response = await client.PutAsJsonAsync($"/api/box/{box.BoxId}/move",
+            new MoveBoxRequest(destId, "FRESH-001"));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var moved = await response.Content.ReadFromJsonAsync<BoxResponse>();
+        moved!.LocationId.ShouldBe(destId);
+        moved.Code.ShouldBe("FRESH-001");
+    }
+
+    [Fact]
+    public async Task MoveBox_WithNewCodeAlsoTaken_Returns409AndLeavesBoxAlone()
+    {
+        var (client, box, destId) = await SeedCodeClashAsync();
+
+        var response = await client.PutAsJsonAsync($"/api/box/{box.BoxId}/move",
+            new MoveBoxRequest(destId, "CLASH-002"));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+        var unchanged = await (await client.GetAsync($"/api/box/{box.BoxId}")).Content.ReadFromJsonAsync<BoxResponse>();
+        unchanged!.LocationId.ShouldBe(box.LocationId);
+        unchanged.Code.ShouldBe("CLASH-001");
+    }
+
+    [Fact]
+    public async Task MoveBox_WithBlankNewCode_Returns400()
+    {
+        var (client, box, destId) = await SeedCodeClashAsync();
+
+        var response = await client.PutAsJsonAsync($"/api/box/{box.BoxId}/move",
+            new MoveBoxRequest(destId, "   "));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task MoveBox_ToItsOwnLocation_Returns200()
+    {
+        var (userId, locationId) = await SeedTestUserWithLocationAsync();
+        var client = CreateAuthenticatedClient(userId);
+
+        var box = await (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("STAY-001", "Stayer", locationId, null, null, null))).Content.ReadFromJsonAsync<BoxResponse>();
+
+        var response = await client.PutAsJsonAsync($"/api/box/{box!.BoxId}/move",
+            new MoveBoxRequest(locationId));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    /// <summary>
+    /// UpdateBox and MoveBox write through ExecuteUpdateAsync and catch the race loser by matching
+    /// the provider exception. ExecuteUpdateAsync does not go through SaveChanges, so it does not
+    /// wrap in DbUpdateException the way CreateBox's path does. This pins that shape, so an EF or
+    /// Npgsql upgrade that changes it fails here instead of turning those 409s back into 500s.
+    /// </summary>
+    [Fact]
+    public async Task ExecuteUpdate_BoxCodeCollision_ThrowsUnwrappedPostgresException()
+    {
+        var (userId, locationId) = await SeedTestUserWithLocationAsync();
+        var client = CreateAuthenticatedClient(userId);
+
+        (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("PIN-001", "First", locationId, null, null, null))).EnsureSuccessStatusCode();
+        var second = await (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("PIN-002", "Second", locationId, null, null, null))).Content.ReadFromJsonAsync<BoxResponse>();
+
+        using var scope = CreateDbScope();
+        var db = scope.ServiceProvider.GetRequiredService<StorageLabelsDbContext>();
+
+        var ex = await Should.ThrowAsync<PostgresException>(() => db.Boxes
+            .Where(b => b.BoxId == second!.BoxId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(b => b.Code, "PIN-001")));
+
+        ex.SqlState.ShouldBe(PostgresErrorCodes.UniqueViolation);
+        ex.ConstraintName.ShouldBe(StorageLabelsDbContext.BoxCodeLocationIndex);
     }
 }

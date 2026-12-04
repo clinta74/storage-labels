@@ -2,6 +2,7 @@ using FluentValidation;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using StorageLabelsApi.Datalayer;
 using StorageLabelsApi.DataLayer.Models;
 using StorageLabelsApi.Logging;
@@ -19,18 +20,6 @@ internal partial class BoxEndpoints
         if (!validation.IsValid)
         {
             return TypedResults.ValidationProblem(validation.ToDictionary());
-        }
-
-        var hasBoxCodeInLocation = await dbContext.Boxes
-            .AsNoTracking()
-            .Where(box => box.Code == request.Code)
-            .Where(box => box.LocationId == request.LocationId)
-            .Where(box => box.BoxId != boxId)
-            .AnyAsync(cancellationToken);
-
-        if (hasBoxCodeInLocation)
-        {
-            return TypedResults.Problem($"A box with the code {request.Code} already exists in this location", statusCode: 409);
         }
 
         var userCanAccessLocation = await dbContext.UserLocations
@@ -56,19 +45,41 @@ internal partial class BoxEndpoints
             return TypedResults.NotFound($"Box with id {boxId} not found.");
         }
 
+        var hasBoxCodeInLocation = await dbContext.Boxes
+            .AsNoTracking()
+            .Where(box => box.Code == request.Code)
+            .Where(box => box.LocationId == request.LocationId)
+            .Where(box => box.BoxId != boxId)
+            .AnyAsync(cancellationToken);
+
+        if (hasBoxCodeInLocation)
+        {
+            return TypedResults.Problem($"A box with the code {request.Code} already exists in this location", statusCode: 409);
+        }
+
         var dateTime = timeProvider.GetUtcNow();
 
-        await dbContext.Boxes
-            .Where(b => b.BoxId == boxId)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(b => b.Code, request.Code)
-                .SetProperty(b => b.Name, request.Name)
-                .SetProperty(b => b.Description, request.Description)
-                .SetProperty(b => b.ImageUrl, request.ImageUrl)
-                .SetProperty(b => b.ImageMetadataId, request.ImageMetadataId)
-                .SetProperty(b => b.LocationId, request.LocationId)
-                .SetProperty(b => b.Updated, dateTime),
-                cancellationToken);
+        // ExecuteUpdateAsync bypasses SaveChanges, so a unique violation surfaces as a bare
+        // PostgresException rather than wrapped in DbUpdateException.
+        try
+        {
+            await dbContext.Boxes
+                .Where(b => b.BoxId == boxId)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(b => b.Code, request.Code)
+                    .SetProperty(b => b.Name, request.Name)
+                    .SetProperty(b => b.Description, request.Description)
+                    .SetProperty(b => b.ImageUrl, request.ImageUrl)
+                    .SetProperty(b => b.ImageMetadataId, request.ImageMetadataId)
+                    .SetProperty(b => b.LocationId, request.LocationId)
+                    .SetProperty(b => b.Updated, dateTime),
+                    cancellationToken);
+        }
+        catch (PostgresException ex) when (ex is
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: StorageLabelsDbContext.BoxCodeLocationIndex })
+        {
+            return TypedResults.Problem($"A box with the code {request.Code} already exists in this location", statusCode: 409);
+        }
 
         var updatedBox = await dbContext.Boxes
             .AsNoTracking()

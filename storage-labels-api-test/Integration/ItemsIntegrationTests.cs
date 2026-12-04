@@ -135,6 +135,57 @@ public class ItemsIntegrationTests(IntegrationDatabaseFixture fixture)
     }
 
     [Fact]
+    public async Task UpdateItem_MovingToBoxInLocationYouCannotAccess_Returns400AndLeavesItAlone()
+    {
+        var (victimId, _, victimBoxId) = await SeedBoxAsync();
+        var victim = CreateAuthenticatedClient(victimId);
+
+        var (attackerId, _, attackerBoxId) = await SeedBoxAsync();
+        var attacker = CreateAuthenticatedClient(attackerId);
+        var item = await (await attacker.PostAsJsonAsync("/api/item/",
+            new ItemRequest(attackerBoxId, "Planted", null, null, null))).Content.ReadFromJsonAsync<ItemResponse>();
+
+        var response = await attacker.PutAsJsonAsync($"/api/item/{item!.ItemId}",
+            new ItemRequest(victimBoxId, "Planted", null, null, null));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        var victimItems = await (await victim.GetAsync($"/api/item/box/{victimBoxId}/")).Content.ReadFromJsonAsync<List<ItemResponse>>();
+        victimItems.ShouldNotBeNull();
+        victimItems.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task UpdateItem_MovingToNonexistentBox_Returns400()
+    {
+        var (userId, _, boxId) = await SeedBoxAsync();
+        var client = CreateAuthenticatedClient(userId);
+        var item = await (await client.PostAsJsonAsync("/api/item/",
+            new ItemRequest(boxId, "Stays put", null, null, null))).Content.ReadFromJsonAsync<ItemResponse>();
+
+        var response = await client.PutAsJsonAsync($"/api/item/{item!.ItemId}",
+            new ItemRequest(Guid.NewGuid(), "Stays put", null, null, null));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task UpdateItem_MovingToAnotherOfYourBoxes_Returns200()
+    {
+        var (userId, locationId, boxId) = await SeedBoxAsync();
+        var client = CreateAuthenticatedClient(userId);
+        var otherBox = await (await client.PostAsJsonAsync("/api/box/",
+            new BoxRequest("ITEM-BOX-2", "Second Box", locationId, null, null, null))).Content.ReadFromJsonAsync<BoxResponse>();
+        var item = await (await client.PostAsJsonAsync("/api/item/",
+            new ItemRequest(boxId, "Mover", null, null, null))).Content.ReadFromJsonAsync<ItemResponse>();
+
+        var response = await client.PutAsJsonAsync($"/api/item/{item!.ItemId}",
+            new ItemRequest(otherBox!.BoxId, "Mover", null, null, null));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        (await response.Content.ReadFromJsonAsync<ItemResponse>())!.BoxId.ShouldBe(otherBox.BoxId);
+    }
+
+    [Fact]
     public async Task UpdateItem_NonExistent_Returns404()
     {
         var (userId, _, boxId) = await SeedBoxAsync();

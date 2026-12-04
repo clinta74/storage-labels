@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Shouldly;
 using StorageLabelsApi.Datalayer;
+using StorageLabelsApi.DataLayer.Models;
 using StorageLabelsApi.Models.DTO.Box;
 using StorageLabelsApi.Models.DTO.Item;
 using StorageLabelsApi.Models.DTO.Location;
@@ -298,6 +299,52 @@ public class BoxesIntegrationTests(IntegrationDatabaseFixture fixture)
             new BoxRequest("TAKEN-001", "Other", locationId, null, null, null));
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+    }
+
+    [Fact]
+    public async Task UpdateBox_BoxInLocationYouCannotAccess_Returns404AndLeavesItAlone()
+    {
+        var (victimId, victimLocationId) = await SeedTestUserWithLocationAsync();
+        var victim = CreateAuthenticatedClient(victimId);
+        var victimBox = await (await victim.PostAsJsonAsync("/api/box/",
+            new BoxRequest("MINE-001", "Victim's box", victimLocationId, null, null, null))).Content.ReadFromJsonAsync<BoxResponse>();
+
+        // Edit rights on their own location only.
+        var (attackerId, attackerLocationId) = await SeedTestUserWithLocationAsync();
+        var attacker = CreateAuthenticatedClient(attackerId);
+
+        var response = await attacker.PutAsJsonAsync($"/api/box/{victimBox!.BoxId}",
+            new BoxRequest("STOLEN", "Now mine", attackerLocationId, null, null, null));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+        var unchanged = await (await victim.GetAsync($"/api/box/{victimBox.BoxId}")).Content.ReadFromJsonAsync<BoxResponse>();
+        unchanged!.LocationId.ShouldBe(victimLocationId);
+        unchanged.Code.ShouldBe("MINE-001");
+        unchanged.Name.ShouldBe("Victim's box");
+    }
+
+    [Fact]
+    public async Task UpdateBox_BoxInLocationYouCanOnlyView_Returns404()
+    {
+        var (ownerId, locationId) = await SeedTestUserWithLocationAsync();
+        var owner = CreateAuthenticatedClient(ownerId);
+        var box = await (await owner.PostAsJsonAsync("/api/box/",
+            new BoxRequest("VIEW-001", "Look only", locationId, null, null, null))).Content.ReadFromJsonAsync<BoxResponse>();
+
+        var (viewerId, viewerLocationId) = await SeedTestUserWithLocationAsync();
+        using (var scope = CreateDbScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<StorageLabelsDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            db.UserLocations.Add(new UserLocation(viewerId, locationId, AccessLevels.View, now, now));
+            await db.SaveChangesAsync();
+        }
+        var viewer = CreateAuthenticatedClient(viewerId);
+
+        var response = await viewer.PutAsJsonAsync($"/api/box/{box!.BoxId}",
+            new BoxRequest("VIEW-001", "Pulled away", viewerLocationId, null, null, null));
+
+        response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
     }
 
     [Fact]

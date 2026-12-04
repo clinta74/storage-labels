@@ -22,6 +22,20 @@ internal partial class BoxEndpoints
             return TypedResults.ValidationProblem(validation.ToDictionary());
         }
 
+        // The box's current location must be editable too, not just the one in the request --
+        // otherwise anyone who can edit one location could rewrite any box by id and pull it
+        // into their own. Missing and not-yours answer the same, so ids can't be probed.
+        var userCanEditBox = await dbContext.Boxes
+            .AsNoTracking()
+            .Where(b => b.BoxId == boxId)
+            .Where(b => b.Location.UserLocations.Any(ul => ul.UserId == userId && ul.AccessLevel >= AccessLevels.Edit))
+            .AnyAsync(cancellationToken);
+
+        if (!userCanEditBox)
+        {
+            return TypedResults.NotFound($"Box with id {boxId} not found or you don't have permission to edit it.");
+        }
+
         var userCanAccessLocation = await dbContext.UserLocations
             .AsNoTracking()
             .Where(ul => ul.LocationId == request.LocationId)
@@ -33,16 +47,6 @@ internal partial class BoxEndpoints
         {
             logger.NoAccessToLocation(userId, request.LocationId);
             return TypedResults.ValidationProblem(new Dictionary<string, string[]> { [nameof(Location)] = [$"User cannot add box to location ({request.LocationId})."] });
-        }
-
-        var exists = await dbContext.Boxes
-            .AsNoTracking()
-            .Where(b => b.BoxId == boxId)
-            .AnyAsync(cancellationToken);
-
-        if (!exists)
-        {
-            return TypedResults.NotFound($"Box with id {boxId} not found.");
         }
 
         var hasBoxCodeInLocation = await dbContext.Boxes

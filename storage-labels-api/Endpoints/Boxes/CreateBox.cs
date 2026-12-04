@@ -2,6 +2,7 @@ using FluentValidation;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using StorageLabelsApi.Datalayer;
 using StorageLabelsApi.DataLayer.Models;
 using StorageLabelsApi.Logging;
@@ -21,17 +22,6 @@ internal partial class BoxEndpoints
             return TypedResults.ValidationProblem(validation.ToDictionary());
         }
 
-        var hasBoxCodeInLocation = await dbContext.Boxes
-            .AsNoTracking()
-            .Where(box => box.Code == request.Code)
-            .Where(box => box.LocationId == request.LocationId)
-            .AnyAsync(cancellationToken);
-
-        if (hasBoxCodeInLocation)
-        {
-            return TypedResults.Problem($"A box with the code {request.Code} already exists in this location", statusCode: 409);
-        }
-
         var userCanAccessLocation = await dbContext.UserLocations
             .AsNoTracking()
             .Where(ul => ul.LocationId == request.LocationId)
@@ -43,6 +33,17 @@ internal partial class BoxEndpoints
         {
             logger.NoAccessToLocation(userId, request.LocationId);
             return TypedResults.ValidationProblem(new Dictionary<string, string[]> { [nameof(Location)] = [$"User cannot add box to location ({request.LocationId})."] });
+        }
+
+        var hasBoxCodeInLocation = await dbContext.Boxes
+            .AsNoTracking()
+            .Where(box => box.Code == request.Code)
+            .Where(box => box.LocationId == request.LocationId)
+            .AnyAsync(cancellationToken);
+
+        if (hasBoxCodeInLocation)
+        {
+            return TypedResults.Problem($"A box with the code {request.Code} already exists in this location", statusCode: 409);
         }
 
         var dateTime = timeProvider.GetUtcNow();
@@ -60,7 +61,15 @@ internal partial class BoxEndpoints
             LastAccessed: dateTime)
         );
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+            { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: StorageLabelsDbContext.BoxCodeLocationIndex })
+        {
+            return TypedResults.Problem($"A box with the code {request.Code} already exists in this location", statusCode: 409);
+        }
 
         return TypedResults.Created((string?)null, new BoxResponse(box.Entity, itemCount: 0));
     }

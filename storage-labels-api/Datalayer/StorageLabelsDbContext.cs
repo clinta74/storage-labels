@@ -8,6 +8,15 @@ namespace StorageLabelsApi.Datalayer;
 
 public class StorageLabelsDbContext([NotNull] DbContextOptions options) : IdentityDbContext<ApplicationUser, ApplicationRole, string>(options)
 {
+    /// <summary>Database name of the unique index enforcing one box code per location.</summary>
+    public const string BoxCodeLocationIndex = "IX_boxes_LocationId_Code";
+
+    /// <summary>Database name of the users primary key.</summary>
+    public const string UserPrimaryKey = "PK_users";
+
+    /// <summary>Database name of the userlocations composite primary key.</summary>
+    public const string UserLocationPrimaryKey = "PK_userlocations";
+
     public DbSet<Box> Boxes { get; set; } = null!;
     public DbSet<CommonLocation> CommonLocations { get; set; } = null!;
     public DbSet<Item> Items { get; set; } = null!;
@@ -63,6 +72,7 @@ public class StorageLabelsDbContext([NotNull] DbContextOptions options) : Identi
         
         modelBuilder.Entity<Box>()
             .HasIndex(box => new { box.LocationId, box.Code })
+            .HasDatabaseName(BoxCodeLocationIndex)
             .IsUnique();
 
         modelBuilder.Entity<Box>()
@@ -97,7 +107,8 @@ public class StorageLabelsDbContext([NotNull] DbContextOptions options) : Identi
             .HasForeignKey(userLocation => userLocation.LocationId);
 
         modelBuilder.Entity<User>()
-            .HasKey(user => user.UserId);
+            .HasKey(user => user.UserId)
+            .HasName(UserPrimaryKey);
 
         modelBuilder.Entity<User>()
             .HasMany(user => user.UserLocations)
@@ -105,7 +116,8 @@ public class StorageLabelsDbContext([NotNull] DbContextOptions options) : Identi
             .HasForeignKey(userLocation => userLocation.UserId);
 
         modelBuilder.Entity<UserLocation>()
-            .HasKey(userLocation => new { userLocation.UserId, userLocation.LocationId });
+            .HasKey(userLocation => new { userLocation.UserId, userLocation.LocationId })
+            .HasName(UserLocationPrimaryKey);
 
         modelBuilder.Entity<ImageMetadata>()
             .HasKey(img => img.ImageId);

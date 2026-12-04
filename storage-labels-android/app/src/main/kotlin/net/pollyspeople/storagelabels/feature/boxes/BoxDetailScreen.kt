@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.FloatingActionButton
@@ -26,6 +27,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +52,7 @@ import net.pollyspeople.storagelabels.core.ui.MenuAction
 import net.pollyspeople.storagelabels.core.ui.OverflowMenu
 import net.pollyspeople.storagelabels.core.ui.ZoomableAuthenticatedImage
 import net.pollyspeople.storagelabels.feature.search.InlineSearchBar
+import net.pollyspeople.storagelabels.feature.search.ScanDialog
 import net.pollyspeople.storagelabels.data.dto.Item
 
 @Composable
@@ -72,6 +75,7 @@ fun BoxDetailScreen(
     var itemToDelete by remember { mutableStateOf<Item?>(null) }
     var deletingBox by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
+    var scanningNewLabel by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<Item?>(null) }
 
     val box = state.box
@@ -296,7 +300,7 @@ fun BoxDetailScreen(
                                     .fillMaxWidth()
                                     .clickable {
                                         moving = false
-                                        viewModel.moveBox(target.locationId) { destination, message ->
+                                        viewModel.moveBox(target) { destination, message ->
                                             onMessage(message)
                                             onMoved(destination)
                                         }
@@ -308,6 +312,62 @@ fun BoxDetailScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { moving = false }) { Text("Cancel") } },
+        )
+    }
+
+    // The destination already has a box with this code: it needs a new label to move there.
+    state.relabel?.let { relabel ->
+        AlertDialog(
+            onDismissRequest = { if (!relabel.saving) viewModel.cancelRelabel() },
+            title = { Text("New label needed") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "${relabel.destination.name} already has a box labeled ${relabel.takenCode}. " +
+                            "Put a new label on ${box.name} and enter or scan its code. " +
+                            "Its current label won't match once it moves.",
+                    )
+                    OutlinedTextField(
+                        value = relabel.newCode,
+                        onValueChange = viewModel::onRelabelCodeChange,
+                        label = { Text("New label code") },
+                        singleLine = true,
+                        enabled = !relabel.saving,
+                        isError = relabel.error != null,
+                        supportingText = relabel.error?.let { { Text(it) } },
+                        trailingIcon = {
+                            IconButton(onClick = { scanningNewLabel = true }, enabled = !relabel.saving) {
+                                Icon(Icons.Filled.QrCodeScanner, contentDescription = "Scan a label")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.confirmRelabel { destination, message ->
+                            onMessage(message)
+                            onMoved(destination)
+                        }
+                    },
+                    enabled = !relabel.saving,
+                ) { Text("Move & relabel") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelRelabel, enabled = !relabel.saving) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (scanningNewLabel) {
+        ScanDialog(
+            onDismiss = { scanningNewLabel = false },
+            onCode = { code ->
+                scanningNewLabel = false
+                viewModel.onRelabelCodeChange(code)
+            },
         )
     }
 }

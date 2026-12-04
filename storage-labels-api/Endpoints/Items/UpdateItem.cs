@@ -27,6 +27,20 @@ internal partial class ItemEndpoints
         if (!validation.IsValid)
             return TypedResults.ValidationProblem(validation.ToDictionary());
 
+        // Moving the item to another box needs edit access there too; the check above only
+        // covers the box it is leaving. Same answer as CreateItem gives for a box you can't use.
+        if (request.BoxId != item.BoxId)
+        {
+            var userCanEditDestinationBox = await dbContext.Boxes
+                .AsNoTracking()
+                .Where(b => b.BoxId == request.BoxId)
+                .Where(b => b.Location.UserLocations.Any(ul => ul.UserId == userId && ul.AccessLevel >= AccessLevels.Edit))
+                .AnyAsync(cancellationToken);
+
+            if (!userCanEditDestinationBox)
+                return TypedResults.ValidationProblem(new Dictionary<string, string[]> { [nameof(Box)] = [$"Cannot move item to box ({request.BoxId})."] });
+        }
+
         var dateTime = timeProvider.GetUtcNow();
 
         await dbContext.Items

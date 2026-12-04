@@ -67,8 +67,12 @@ data class BoxRequest(
     val imageMetadataId: String? = null,
 )
 
+/**
+ * [newCode] relabels the box in the same update as the move -- used when its current code is
+ * already taken in the destination. Left null it is omitted from the body and the code stays.
+ */
 @Serializable
-data class MoveBoxRequest(val destinationLocationId: Long)
+data class MoveBoxRequest(val destinationLocationId: Long, val newCode: String? = null)
 
 @Serializable
 data class Item(
